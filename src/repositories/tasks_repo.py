@@ -3,13 +3,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from src.models import Task
 from src.schemas import TaskCreate, TaskUpdate
+from src.repositories.task_history import TaskHistory
 from fastapi import HTTPException, status
 from typing import List, Optional
 
 
 class TaskRepository:
-    def __init__(self, session: AsyncSession):
+    def __init__(self, session: AsyncSession, history: TaskHistory):
         self.session = session
+        self.history = history
 
     async def create(self, task_data: TaskCreate, owner_id:  int) -> Task:
         try:
@@ -56,30 +58,30 @@ class TaskRepository:
         result = await self.session.execute(stmt)
         return result.scalar_one_or_none()
 
-    async def update(self,
-                     task_id: int,
-                     owner_id: int,
-                     data: TaskUpdate) -> Task | None:
+    async def update(self, task_id: int, owner_id: int, data: TaskUpdate) -> Task | None:
         task = await self.get_by_id(task_id=task_id, owner_id=owner_id)
         if not task:
             return None
+
         update_fields = data.model_dump(exclude_unset=True)
+        # Логируем изменения
+        await self.history.log_updated(task_id, owner_id, update_fields)
+
         for field, value in update_fields.items():
             setattr(task, field, value)
+
         await self.session.commit()
         await self.session.refresh(task)
         return task
 
-    async def delete(self,
-                     task_id: int,
-                     owner_id: int) -> bool:
+    async def delete(self, task_id: int, owner_id: int) -> bool:
         task = await self.get_by_id(task_id=task_id, owner_id=owner_id)
         if not task:
             return False
+
+        # Логируем удаление
+        await self.history.log_deleted(task_id, owner_id)
+
         await self.session.delete(task)
         await self.session.commit()
         return True
-
-
-
-

@@ -8,7 +8,7 @@ from src.auth import get_current_user
 from src.database import get_async_session, get_task_history_collection
 from src.repositories.tasks_repo import TaskRepository
 from src.repositories.task_history import TaskHistory
-from src.schemas import TaskResponse, TaskCreate, TaskUpdate, TaskToDone, UserInDB
+from src.schemas import TaskResponse, TaskCreate, TaskUpdate, TaskToDone, UserInDB, TaskHistoryResponse
 from src.services.task_rules import validate_task_business_rules
 from redis.asyncio import Redis
 from src.redis_client import get_redis
@@ -33,8 +33,8 @@ async def get_tasks(
         redis: Redis = Depends(get_redis)
 
 ):
-    cahce = CacheService(redis)
-    cached_tasks = await cahce.get_tasks(current_user.id)
+    cache = CacheService(redis)
+    cached_tasks = await cache.get_tasks(current_user.id)
     if cached_tasks is not None:
         return cached_tasks
 
@@ -44,7 +44,7 @@ async def get_tasks(
                                               priority=priority,
                                               limit=limit
                                               ,offset=offset)
-    await cahce.set_tasks(user_id=current_user.id, tasks=tasks)
+    await cache.set_tasks(user_id=current_user.id, tasks=tasks)
     return tasks
 
 
@@ -109,13 +109,20 @@ async def get_task(task_id: int,
     return await repo.get_by_id(task_id=task_id, owner_id=current_user.id)
 
 
+# Пример для update_task в src/routers/tasks.py
 @router.put('/{task_id}', response_model=TaskResponse)
-async def update_task(task_id: int,
-                      task: TaskUpdate,
-                      current_user: UserInDB = Depends(get_current_user),
-                      session: AsyncSession = Depends(get_async_session)
-                      ):
-    repo = TaskRepository(session)
+async def update_task(
+        task_id: int,
+        task: TaskUpdate,
+        current_user: UserInDB = Depends(get_current_user),
+        session: AsyncSession = Depends(get_async_session),
+        history_col: AsyncIOMotorCollection = Depends(get_task_history_collection)
+):
+    # Создаем экземпляр истории
+    history = TaskHistory(history_col)
+    # Передаем его в репозиторий
+    repo = TaskRepository(session, history)
+
     updated = await repo.update(task_id=task_id, owner_id=current_user.id, data=task)
     if not updated:
         raise HTTPException(status_code=404, detail='Task not found')
@@ -123,15 +130,41 @@ async def update_task(task_id: int,
 
 
 @router.delete('/{task_id}', status_code=204)
-async def delete_task(task_id: int,
-                      current_user: UserInDB = Depends(get_current_user),
-                      session: AsyncSession = Depends(get_async_session)):
-    repo = TaskRepository(session)
+async def delete_task(
+        task_id: int,
+        current_user: UserInDB = Depends(get_current_user),
+        session: AsyncSession = Depends(get_async_session),
+        history_col: AsyncIOMotorCollection = Depends(get_task_history_collection)
+):
+    # Теперь мы передаем history в репозиторий, как того требует новый __init__
+    history = TaskHistory(history_col)
+    repo = TaskRepository(session, history)
+
     deleted = await repo.delete(task_id=task_id, owner_id=current_user.id)
     if not deleted:
         raise HTTPException(status_code=404, detail='Task not found')
     return Response(status_code=204)
 
 
+@router.get("/{task_id}/history", response_model=TaskHistoryResponse)
+async def get_task_history(
+        task_id: int,
+        current_user: UserInDB = Depends(get_current_user),
+        session: AsyncSession = Depends(get_async_session),
+        history_col: AsyncIOMotorCollection = Depends(get_task_history_collection)
+):
+    # Инициализируем историю
+    history = TaskHistory(history_col)
+    # Передаем историю в репозиторий, чтобы соблюсти сигнатуру __init__
+    repo = TaskRepository(session, history)
 
+    # 1. Проверяем доступ к задаче
+    task = await repo.get_by_id(task_id, current_user.id)
+    if not task:
+        raise HTTPException(status_code=404, detail="Task not found or access denied")
+
+    # 2. Получаем историю
+    history_data = await history.get_task_history(task_id)
+
+    return {"history": history_data}
 

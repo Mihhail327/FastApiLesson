@@ -48,6 +48,16 @@ class TaskResponse(BaseModel):
     deadline: Optional[datetime] = None
 
 
+class TaskHistory(BaseModel):
+    task_id: str
+    action: str # "UPDATE" или "DELETE"
+    data: dict # Снимок задачи
+    changed_at: datetime = Field(default_factory=datetime.utcnow)
+
+
+class TaskHistoryResponse(BaseModel):
+    history: list[TaskHistory]
+
 class UserCreate(BaseModel):
 
     username: str
